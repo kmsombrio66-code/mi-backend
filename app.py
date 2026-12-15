@@ -46,6 +46,7 @@ app.config["MAX_CONTENT_LENGTH"] = (MAX_UPLOAD_MB + 10) * 1024 * 1024
 
 ALLOWED_ORIGINS = {
     "https://mi-baixadorr.kmsombrio66.workers.dev",
+    "https://orange-snow-ee8b.kmsombrio66.workers.dev",
 }
 ALLOWED_DOMAINS = (
     "youtube.com", "youtu.be", "youtube-nocookie.com",
@@ -57,7 +58,7 @@ ALLOWED_DOMAINS = (
 @app.after_request
 def cors(resp):
     origin = request.headers.get("Origin", "")
-    if origin in ALLOWED_ORIGINS or re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin or ""):
+    if origin in ALLOWED_ORIGINS or re.match(r"^https://[a-z0-9-]+\.kmsombrio66\.workers\.dev$", origin or "") or re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin or ""):
         resp.headers["Access-Control-Allow-Origin"] = origin
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
