@@ -1,0 +1,18 @@
+# Blueprint do Render: cria o serviço já no plano grátis.
+# No Render: New > Blueprint > conecte o repositório com esta pasta.
+services:
+  - type: web
+    name: mi-backend
+    runtime: docker
+    plan: free
+    region: oregon
+    healthCheckPath: /health
+    envVars:
+      # tiny = modelo leve de transcrição, cabe nos 512MB do plano grátis.
+      # Se um dia pagar um plano maior, pode trocar por base ou small.
+      - key: WHISPER_MODEL
+        value: tiny
+      - key: MAX_UPLOAD_MB
+        value: "50"
+      - key: MAX_DOWNLOAD_MB
+        value: "300"
