@@ -52,6 +52,7 @@ ALLOWED_DOMAINS = (
     "youtube.com", "youtu.be", "youtube-nocookie.com",
     "tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
     "instagram.com",
+    "facebook.com", "fb.watch", "fb.com",
 )
 
 
@@ -380,6 +381,64 @@ def transcribe():
         return erro("A transcrição falhou neste servidor. Tente de novo ou um vídeo mais curto.", 500)
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Feedback do site público (sugestões, avaliações e ideias)
+# O site público envia para cá; o Muse recolhe a fila a cada poucos minutos
+# e manda tudo para o e-mail do dono (kmsombrio66@gmail.com) pelo Gmail dele.
+# ---------------------------------------------------------------------------
+import time as _time
+
+_feedback_fila = []
+_feedback_lock = threading.Lock()
+_FEEDBACK_TIPOS = {"sugestao", "avaliacao", "ideia"}
+
+
+@app.route("/feedback", methods=["POST"])
+def feedback():
+    dados = request.get_json(silent=True) or {}
+    tipo = str(dados.get("tipo", "")).strip().lower()
+    if tipo not in _FEEDBACK_TIPOS:
+        return erro("Tipo de feedback inválido.")
+    mensagem = str(dados.get("mensagem", "")).strip()[:4000]
+    if not mensagem:
+        return erro("Escreva uma mensagem antes de enviar.")
+    item = {
+        "id": uuid.uuid4().hex,
+        "tipo": tipo,
+        "nome": str(dados.get("nome", "")).strip()[:120],
+        "contato": str(dados.get("contato", "")).strip()[:160],
+        "titulo": str(dados.get("titulo", "")).strip()[:200],
+        "mensagem": mensagem,
+        "nota": dados.get("nota"),
+        "criado_em": int(_time.time()),
+    }
+    with _feedback_lock:
+        _feedback_fila.append(item)
+        del _feedback_fila[:-200]
+    return jsonify({"ok": True, "id": item["id"]})
+
+
+@app.route("/feedback/pendentes", methods=["GET"])
+def feedback_pendentes():
+    if request.args.get("dono") != "kmsombrio66@gmail.com":
+        return jsonify({"ok": True, "itens": []})
+    with _feedback_lock:
+        return jsonify({"ok": True, "itens": list(_feedback_fila)})
+
+
+@app.route("/feedback/confirmar", methods=["POST"])
+def feedback_confirmar():
+    dados = request.get_json(silent=True) or {}
+    if dados.get("dono") != "kmsombrio66@gmail.com":
+        return erro("Não autorizado.", 403)
+    ids = set(dados.get("ids") or [])
+    with _feedback_lock:
+        antes = len(_feedback_fila)
+        _feedback_fila[:] = [i for i in _feedback_fila if i["id"] not in ids]
+        removidos = antes - len(_feedback_fila)
+    return jsonify({"ok": True, "removidos": removidos})
 
 
 @app.errorhandler(413)
