@@ -59,7 +59,7 @@ ALLOWED_DOMAINS = (
 @app.after_request
 def cors(resp):
     origin = request.headers.get("Origin", "")
-    if origin in ALLOWED_ORIGINS or re.match(r"^https://[a-z0-9-]+\.kmsombrio66\.workers\.dev$", origin or "") or re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin or ""):
+    if origin in ALLOWED_ORIGINS or re.match(r"^https://[a-z0-9-]+\.kmsombrio66\.workers\.dev$", origin or "") or re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin or "") or origin.startswith("chrome-extension://"):
         resp.headers["Access-Control-Allow-Origin"] = origin
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
