@@ -118,6 +118,17 @@ def traduzir_erro(e, url):
         return "Esse vídeo é privado, então não dá para baixar.", 403
     if "age" in s and ("restrict" in s or "confirm" in s or "sign in" in s):
         return "Esse vídeo tem restrição de idade e pede login, então não dá para baixar aqui.", 403
+    if plat == "youtube" and ("not available on this app" in s or "playback on other websites" in s
+                              or "requested format is not available" in s):
+        return ("O YouTube bloqueou esse vídeo neste servidor agora. "
+                "Tente de novo em alguns minutos ou outro link."), 502
+    if plat == "youtube" and ("unavailable" in s or "not available" in s):
+        # Depois de tentar todos os clientes, "indisponível" no YouTube quase
+        # sempre é bloqueio do servidor (IP de datacenter), não vídeo apagado.
+        # Não afirmar que foi apagado: seria mentira para o visitante.
+        return ("O YouTube bloqueou esse vídeo neste servidor agora (não quer dizer "
+                "que ele foi apagado). Tente de novo em alguns minutos, outro link, "
+                "ou baixe pelo TikTok quando tiver o mesmo vídeo lá."), 502
     if "unavailable" in s or "not available" in s or "removed" in s or "does not exist" in s:
         return "Esse vídeo não está mais disponível (apagado ou indisponível na sua região).", 404
     if "unsupported url" in s:
@@ -147,9 +158,46 @@ def base_opts(extra=None):
     return opts
 
 
+# Clientes atuais do yt-dlp (2026): o padrão já usa os mantidos por ele
+# (tv_samsung/visionos). android/ios passaram a exigir PO token,
+# tv_embedded foi removido e web_safari quebrou — por isso os reservas
+# abaixo são os que ainda respondem sem token: android_vr, web_embedded,
+# tv e mweb. Se um nome sumir numa versão futura, ele só falha e o
+# próximo da fila é tentado.
+CLIENTES_YOUTUBE = [None, "android_vr", "web_embedded", "tv", "mweb"]
+
+
+def executar_ydl(url, montar_opts, baixar):
+    """Roda o yt-dlp; no YouTube, se um cliente for bloqueado, tenta os outros.
+
+    O YouTube bloqueia IPs de datacenter de forma intermitente e por cliente:
+    o mesmo Shorts pode falhar num cliente e baixar no seguinte.
+    """
+    clientes = CLIENTES_YOUTUBE if plataforma(url) == "youtube" else [None]
+    ultimo_erro = None
+    for cliente in clientes:
+        opts = montar_opts()
+        if cliente:
+            opts["extractor_args"] = {"youtube": {"player_client": [cliente]}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=baixar)
+        except Exception as e:
+            ultimo_erro = e
+            s = str(e).lower()
+            # Erros definitivos não adianta tentar outro cliente.
+            # ATENÇÃO: "video unavailable" NÃO é definitivo — é justamente
+            # como o YouTube bloqueia Shorts num cliente e libera no outro.
+            # Parar aqui (como antes) fazia o conserto nunca tentar os
+            # outros clientes e o visitante via sempre o mesmo erro.
+            if any(t in s for t in ("private video", "removed by the uploader",
+                                    "this video has been removed")):
+                raise
+    raise ultimo_erro
+
+
 def extrair_info(url):
-    with yt_dlp.YoutubeDL(base_opts({"skip_download": True})) as ydl:
-        return ydl.extract_info(url, download=False)
+    return executar_ydl(url, lambda: base_opts({"skip_download": True}), baixar=False)
 
 
 def nome_seguro(titulo, ext):
@@ -242,13 +290,11 @@ def download():
 
     pasta = tempfile.mkdtemp(prefix="mi-dl-")
     try:
-        opts = base_opts({
+        info = executar_ydl(url, lambda: base_opts({
             "format": formato,
             "merge_output_format": "mp4",
             "outtmpl": os.path.join(pasta, "video.%(ext)s"),
-        })
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+        }), baixar=True)
         arquivos = [os.path.join(pasta, a) for a in os.listdir(pasta)
                     if not a.endswith((".part", ".ytdl"))]
         if not arquivos:
@@ -283,15 +329,13 @@ def cut():
     try:
         # download_ranges baixa só o trecho pedido (quando a plataforma permite),
         # sem baixar o vídeo inteiro. force_keyframes garante corte no segundo certo.
-        opts = base_opts({
+        info = executar_ydl(url, lambda: base_opts({
             "format": "bestvideo+bestaudio/best",
             "merge_output_format": "mp4",
             "outtmpl": os.path.join(pasta, "trecho.%(ext)s"),
             "download_ranges": yt_dlp.utils.download_range_func(None, [(inicio, fim)]),
             "force_keyframes_at_cuts": True,
-        })
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+        }), baixar=True)
         arquivos = [os.path.join(pasta, a) for a in os.listdir(pasta)
                     if not a.endswith((".part", ".ytdl"))]
         if not arquivos:
