@@ -8,6 +8,7 @@ Rotas:
   POST /download    {url, format_id?}     -> arquivo de vídeo (maior qualidade)
   POST /cut         {url, start, end}     -> trecho cortado em mp4 (segundos)
   POST /transcribe  (upload: file)        -> texto transcrito em português
+  POST /cakto-webhook                     -> recebe eventos da Cakto (MI Afiliados)
 
 Limites honestos: YouTube pode bloquear IP de servidor (datacenter) e o
 Instagram pode pedir login. Quando isso acontece, respondemos o erro real
@@ -484,6 +485,102 @@ def feedback_confirmar():
         removidos = antes - len(_feedback_fila)
     return jsonify({"ok": True, "removidos": removidos})
 
+
+
+# ---------------------------------------------------------------------------
+# Webhook da Cakto (MI Afiliados - planos PRO)
+# A Cakto avisa aqui quando uma compra/assinatura muda de status. Guardamos o
+# evento numa fila em memória; o Muse recolhe a fila (só com o dono certo),
+# confere o pagamento e libera o PRO. Sem o dono, nada é exposto.
+# ---------------------------------------------------------------------------
+_cakto_fila = []
+_cakto_lock = threading.Lock()
+
+
+def _cakto_buscar(dados, chaves, profundidade=0):
+    """Procura um valor por nome de chave, descendo em dicts/listas aninhados."""
+    if profundidade > 4:
+        return None
+    if isinstance(dados, dict):
+        for chave in chaves:
+            valor = dados.get(chave)
+            if valor not in (None, "", {}, []):
+                return valor
+        for valor in dados.values():
+            achado = _cakto_buscar(valor, chaves, profundidade + 1)
+            if achado not in (None, "", {}, []):
+                return achado
+    elif isinstance(dados, list):
+        for valor in dados:
+            achado = _cakto_buscar(valor, chaves, profundidade + 1)
+            if achado not in (None, "", {}, []):
+                return achado
+    return None
+
+
+def _cakto_texto(valor, limite=200):
+    if isinstance(valor, dict):
+        valor = _cakto_buscar(valor, ["name", "nome", "title", "titulo", "id"])
+    if valor is None or isinstance(valor, (dict, list)):
+        return None
+    return str(valor).strip()[:limite] or None
+
+
+@app.route("/cakto-webhook", methods=["POST"])
+def cakto_webhook():
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, (dict, list)):
+        dados = {}
+    evento = _cakto_texto(_cakto_buscar(
+        dados, ["event", "evento", "type", "tipo", "name", "nome_evento"]))
+    status = _cakto_texto(_cakto_buscar(
+        dados, ["status", "payment_status", "order_status", "situacao"]))
+    email = _cakto_texto(_cakto_buscar(
+        dados, ["email", "buyer_email", "customer_email", "payer_email"]), 160)
+    produto = _cakto_texto(_cakto_buscar(
+        dados, ["product_name", "produto", "product", "offer_name", "plan_name"]))
+    produto_id = _cakto_texto(_cakto_buscar(
+        dados, ["product_id", "produto_id", "offer_id", "plan_id"]), 80)
+    valor = _cakto_buscar(
+        dados, ["amount", "valor", "price", "preco", "total", "value"])
+    if isinstance(valor, (dict, list)):
+        valor = None
+    item = {
+        "id": uuid.uuid4().hex,
+        "recebido_em": int(_time.time()),
+        "evento": evento,
+        "status": status,
+        "email": email,
+        "produto": produto,
+        "produto_id": produto_id,
+        "valor": valor,
+        "teste": bool(_cakto_buscar(dados, ["teste", "test", "is_test"])),
+    }
+    with _cakto_lock:
+        _cakto_fila.append(item)
+        del _cakto_fila[:-200]
+    return jsonify({"ok": True, "id": item["id"]})
+
+
+@app.route("/cakto-webhook/pendentes", methods=["GET"])
+def cakto_pendentes():
+    if request.args.get("dono") != "kmsombrio66@gmail.com":
+        return jsonify({"ok": True, "itens": []})
+    with _cakto_lock:
+        return jsonify({"ok": True, "itens": list(_cakto_fila)})
+
+
+@app.route("/cakto-webhook/confirmar", methods=["POST"])
+def cakto_confirmar():
+    dados = request.get_json(silent=True) or {}
+    if dados.get("dono") != "kmsombrio66@gmail.com":
+        return erro("Não autorizado.", 403)
+    ids = set(dados.get("ids") or [])
+    with _cakto_lock:
+        antes = len(_cakto_fila)
+        _cakto_fila[:] = [i for i in _cakto_fila if i["id"] not in ids]
+        removidos = antes - len(_cakto_fila)
+    return jsonify({"ok": True, "removidos": removidos})
 
 @app.errorhandler(413)
 def grande_demais(_e):
